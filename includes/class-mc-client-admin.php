@@ -108,6 +108,8 @@ final class MC_Client_Admin
         add_filter('page_row_actions', [__CLASS__, 'hide_yootheme_actions'], PHP_INT_MAX, 2);
 
         // Éléments ciblés par rôle : on attend que l'utilisateur soit connu.
+        // Le menu admin est construit avant admin_init (WordPress 7) : on s'y accroche dès wp_loaded.
+        add_action('wp_loaded', [__CLASS__, 'register_menu']);
         add_action('admin_init', [__CLASS__, 'handle_view_as'], 1);
         add_action('admin_init', [__CLASS__, 'setup_for_user']);
         add_action('admin_bar_menu', [__CLASS__, 'view_as_menu'], 80);
@@ -266,20 +268,6 @@ final class MC_Client_Admin
             remove_action('welcome_panel', 'wp_welcome_panel');
         }
 
-        $menu_on = !array_key_exists('enabled', self::$cfg['menu']) || self::$cfg['menu']['enabled'];
-        if ($menu_on) {
-            add_action('admin_menu', [__CLASS__, 'menu'], 9991);
-
-            $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
-            if ($organize && self::$cfg['menu']['order']) {
-                add_filter('custom_menu_order', '__return_true');
-                add_filter('menu_order', [__CLASS__, 'menu_order'], 999);
-            }
-            if ($organize && !empty(self::$cfg['menu']['folders'])) {
-                add_action('admin_menu', [__CLASS__, 'redirect_folder'], 9992);
-            }
-        }
-
         if (self::$cfg['hide_notices']) {
             add_action('admin_notices', [__CLASS__, 'notices_open'], PHP_INT_MIN + 1);
             add_action('all_admin_notices', [__CLASS__, 'notices_close'], PHP_INT_MAX);
@@ -310,6 +298,29 @@ final class MC_Client_Admin
     }
 
     /* ─────────────────────────────── Menu ─────────────────────────────────── */
+
+    public static function register_menu(): void
+    {
+        if (!is_admin() || !self::targets_current_user()) {
+            return;
+        }
+
+        $menu_on = !array_key_exists('enabled', self::$cfg['menu']) || self::$cfg['menu']['enabled'];
+        if (!$menu_on) {
+            return;
+        }
+
+        add_action('admin_menu', [__CLASS__, 'menu'], 9991);
+
+        $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
+        if ($organize && self::$cfg['menu']['order']) {
+            add_filter('custom_menu_order', '__return_true');
+            add_filter('menu_order', [__CLASS__, 'menu_order'], 999);
+        }
+        if ($organize && !empty(self::$cfg['menu']['folders'])) {
+            add_action('admin_menu', [__CLASS__, 'redirect_folder'], 9992);
+        }
+    }
 
     public static function menu(): void
     {
@@ -404,7 +415,9 @@ final class MC_Client_Admin
         foreach (array_keys($folders) as $slug) {
             if (empty($submenu[$slug])) {
                 remove_menu_page($slug);
+                continue;
             }
+            remove_submenu_page($slug, $slug);
         }
     }
 
