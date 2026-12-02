@@ -133,13 +133,48 @@ final class MC_Settings
         return $slug;
     }
 
-    /** Config prête pour MC_Client_Admin::init(), ou null si l'admin client est désactivé. */
+    /**
+     * Fonctions activables une par une.
+     * Pour en ajouter une : une entrée ici (le réglage et l’interrupteur suivent),
+     * puis son effet là où la fonction s’applique.
+     *
+     * @return array<string, array{label: string, description: string, default: int}>
+     */
+    public static function features(): array
+    {
+        return [
+            'theme' => [
+                'label'       => 'Thème',
+                'description' => 'Couleurs, forme des listes et barre du haut.',
+                'default'     => 1,
+            ],
+            'dashboard' => [
+                'label'       => 'Tableau de bord',
+                'description' => 'Accueil à raccourcis à la place du tableau WordPress.',
+                'default'     => 1,
+            ],
+            'menu' => [
+                'label'       => 'Menu épuré',
+                'description' => 'Masquage, noms, ordre et sous-menus.',
+                'default'     => 1,
+            ],
+        ];
+    }
+
+    /** @return array<string, int> */
+    private static function default_features(): array
+    {
+        $flags = [];
+        foreach (self::features() as $id => $feature) {
+            $flags[$id] = empty($feature['default']) ? 0 : 1;
+        }
+        return $flags;
+    }
+
+    /** Config prête pour MC_Client_Admin::init(). */
     public static function client_config(): ?array
     {
         $o = self::get();
-        if (empty($o['enabled'])) {
-            return null;
-        }
 
         if ($o['roles_mode'] === 'all') {
             $roles = 'all';
@@ -152,6 +187,7 @@ final class MC_Settings
         return [
             'roles' => $roles,
             'theme' => [
+                'enabled'    => !empty($o['features']['theme']),
                 'primary'    => $o['primary'],
                 'menu_bg'    => $o['menu_bg'],
                 'menu_width' => ((int) $o['menu_width']) . 'px',
@@ -163,12 +199,14 @@ final class MC_Settings
                 'footer' => $o['footer'],
             ],
             'dashboard' => [
+                'enabled'   => !empty($o['features']['dashboard']),
                 'title'     => $o['dash_title'],
                 'intro'     => $o['dash_intro'],
                 'shortcuts' => $o['shortcuts'],
                 'help'      => $o['help'],
             ],
             'menu' => [
+                'enabled'  => !empty($o['features']['menu']),
                 'hide'     => $o['hide_menus'],
                 'rename'   => is_array($o['menu_rename']) ? $o['menu_rename'] : [],
                 'order'    => !empty($o['menu_organize']) && is_array($o['menu_order']) ? $o['menu_order'] : [],
@@ -301,17 +339,30 @@ final class MC_Settings
                 <div class="mc-panel<?php echo $tab === 'apparence' ? ' is-active' : ''; ?>" data-tab="apparence">
                     <section class="mc-card">
                         <h2>Activation</h2>
-                        <p class="mc-lead">Qui voit l’admin modernisé. Les administrateurs gardent l’admin WordPress classique, sauf si vous les incluez. Dans la barre du haut, « Voir comme » affiche l’admin tel qu’un rôle le voit, sans retirer vos droits.</p>
+                        <p class="mc-lead">Chaque fonction s’active seule. Pour en proposer une nouvelle, elle se range dans la même liste. Les comptes concernés sont ceux choisis en dessous. Les administrateurs gardent l’admin WordPress classique, sauf si vous les incluez. « Voir comme », dans la barre du haut, montre l’admin tel qu’un rôle le voit, sans retirer vos droits.</p>
+                        <div class="mc-features">
+                            <?php foreach (self::features() as $id => $feature) :
+                                $on = !empty($o['features'][$id]);
+                                ?>
+                                <div class="mc-feature">
+                                    <div>
+                                        <strong id="mc-feature-<?php echo esc_attr($id); ?>"><?php echo esc_html($feature['label']); ?></strong>
+                                        <p><?php echo esc_html($feature['description']); ?></p>
+                                    </div>
+                                    <div class="mc-yn" role="radiogroup" aria-labelledby="mc-feature-<?php echo esc_attr($id); ?>">
+                                        <label>
+                                            <input type="radio" name="<?php echo esc_attr($opt); ?>[features][<?php echo esc_attr($id); ?>]" value="1" <?php checked($on); ?>>
+                                            <span>Oui</span>
+                                        </label>
+                                        <label>
+                                            <input type="radio" name="<?php echo esc_attr($opt); ?>[features][<?php echo esc_attr($id); ?>]" value="0" <?php checked(!$on); ?>>
+                                            <span>Non</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
                         <table class="form-table" role="presentation">
-                            <tr>
-                                <th scope="row">Admin client</th>
-                                <td>
-                                    <label class="mc-choice">
-                                        <input type="checkbox" name="<?php echo esc_attr($opt); ?>[enabled]" value="1" <?php checked($o['enabled']); ?>>
-                                        Activer le thème, le tableau de bord et le menu épuré
-                                    </label>
-                                </td>
-                            </tr>
                             <tr>
                                 <th scope="row">Comptes concernés</th>
                                 <td>
@@ -1059,7 +1110,7 @@ JS
         }
 
         return [
-            'enabled'        => empty($input['enabled']) ? 0 : 1,
+            'features'       => self::sanitize_features($input, $previous),
             'roles_mode'     => $mode,
             'roles'          => $roles,
             'brand_name'     => sanitize_text_field((string) ($input['brand_name'] ?? '')),
@@ -1107,6 +1158,16 @@ JS
 .mc-card .form-table th{width:220px;padding-top:22px;padding-bottom:22px;font-weight:600;}
 .mc-card .form-table td{padding-top:18px;padding-bottom:18px;}
 .mc-choice{display:block;margin:0 0 10px;}
+.mc-features{display:flex;flex-direction:column;gap:10px;margin:4px 0 18px;}
+.mc-feature{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:14px 16px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;}
+.mc-feature strong{display:block;font-size:14px;}
+.mc-feature p{margin:3px 0 0;color:#646970;font-size:13px;}
+.mc-yn{display:inline-flex;flex:none;padding:3px;background:#fff;border:1px solid #E5E7EB;border-radius:999px;}
+.mc-yn label{position:relative;margin:0;}
+.mc-yn input{position:absolute;opacity:0;inset:0;margin:0;}
+.mc-yn span{display:inline-block;min-width:52px;padding:6px 14px;border-radius:999px;font-size:13px;font-weight:600;color:#6B7280;text-align:center;cursor:pointer;}
+.mc-yn input:checked + span{background:#111827;color:#fff;}
+.mc-yn input:focus-visible + span{outline:2px solid #2F6FED;outline-offset:2px;}
 .mc-roles{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:14px;}
 .mc-roles label{display:inline-flex;align-items:center;gap:6px;}
 .mc-col{background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:16px 18px 4px;margin:0 0 14px;}
@@ -1133,6 +1194,7 @@ JS
   .mc-card{padding-left:16px;padding-right:16px;}
   .mc-menu-row{grid-template-columns:28px 72px 1fr;margin-left:0;}
   .mc-menu-row input.regular-text,.mc-menu-parent,.mc-menu-note{grid-column:1 / -1;}
+  .mc-feature{align-items:flex-start;flex-direction:column;}
 }
 </style>';
     }
@@ -1268,6 +1330,24 @@ JS
         return $out;
     }
 
+    /** @param mixed $input @param array<string, mixed> $previous @return array<string, int> */
+    private static function sanitize_features($input, array $previous): array
+    {
+        $raw = is_array($input) && isset($input['features']) && is_array($input['features']) ? $input['features'] : null;
+        $stored = isset($previous['features']) && is_array($previous['features']) ? $previous['features'] : null;
+        $flags = [];
+        foreach (self::features() as $id => $feature) {
+            if (is_array($raw) && array_key_exists($id, $raw)) {
+                $flags[$id] = (string) $raw[$id] === '1' ? 1 : 0;
+            } elseif (is_array($stored) && array_key_exists($id, $stored)) {
+                $flags[$id] = empty($stored[$id]) ? 0 : 1;
+            } else {
+                $flags[$id] = empty($feature['default']) ? 0 : 1;
+            }
+        }
+        return $flags;
+    }
+
     private static function roles(): array
     {
         if (!function_exists('get_editable_roles')) {
@@ -1285,17 +1365,46 @@ JS
 
         $merged = self::defaults();
         foreach ($saved as $key => $value) {
-            if (array_key_exists($key, $merged)) {
+            if ($key !== 'features' && array_key_exists($key, $merged)) {
                 $merged[$key] = $value;
             }
         }
+        $merged['features'] = self::stored_features($saved, $merged['features']);
         return $merged;
+    }
+
+    /**
+     * Complète les fonctions ajoutées depuis le dernier enregistrement.
+     * L’ancien interrupteur unique, s’il était coupé, laisse les fonctions sur Non
+     * tant qu’elles n’ont pas été enregistrées une par une.
+     *
+     * @param array<string, mixed> $saved
+     * @param array<string, int> $defaults
+     * @return array<string, int>
+     */
+    private static function stored_features(array $saved, array $defaults): array
+    {
+        $stored = isset($saved['features']) && is_array($saved['features']) ? $saved['features'] : null;
+        if ($stored === null && array_key_exists('enabled', $saved) && empty($saved['enabled'])) {
+            foreach ($defaults as $id => $on) {
+                $defaults[$id] = 0;
+            }
+            return $defaults;
+        }
+        if (is_array($stored)) {
+            foreach ($defaults as $id => $on) {
+                if (array_key_exists($id, $stored)) {
+                    $defaults[$id] = empty($stored[$id]) ? 0 : 1;
+                }
+            }
+        }
+        return $defaults;
     }
 
     private static function defaults(): array
     {
         return [
-            'enabled'       => 1,
+            'features'      => self::default_features(),
             'roles_mode'    => 'except_admin',
             'roles'         => [],
             'brand_name'    => '',

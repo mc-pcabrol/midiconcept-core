@@ -17,6 +17,7 @@
  *     'roles' => ['editor', 'client'],
  *
  *     'theme' => [
+ *         'enabled'   => true,        // false : admin WordPress d’origine
  *         'primary'   => '#2F6FED',   // couleur principale (boutons, liens, menu actif)
  *         'menu_bg'   => '#111827',   // fond du menu latéral
  *         'menu_text' => '#CBD5E1',
@@ -35,6 +36,7 @@
  *     ],
  *
  *     'dashboard' => [
+ *         'enabled'   => true,        // false : tableau de bord WordPress
  *         'title'     => 'Bienvenue 👋',
  *         'intro'     => 'Que souhaitez-vous faire aujourd’hui ?',
  *         'shortcuts' => [
@@ -47,6 +49,7 @@
  *     ],
  *
  *     'menu' => [
+ *         'enabled'  => true,        // false : menu WordPress, sans masquage ni ordre
  *         'hide'     => ['edit-comments.php', 'tools.php', 'themes.php', 'plugins.php', 'options-general.php'],
  *         'rename'   => ['edit.php' => 'Actualités', 'upload.php' => 'Images & fichiers'],
  *         'order'    => ['index.php', 'mc-folder-contenu', 'edit.php', 'upload.php'],
@@ -142,6 +145,7 @@ final class MC_Client_Admin
                 'help'      => '',
             ],
             'menu' => [
+                'enabled'  => true,
                 'hide'     => [],
                 'rename'   => [],
                 'order'    => [],
@@ -262,15 +266,18 @@ final class MC_Client_Admin
             remove_action('welcome_panel', 'wp_welcome_panel');
         }
 
-        add_action('admin_menu', [__CLASS__, 'menu'], 9991);
+        $menu_on = !array_key_exists('enabled', self::$cfg['menu']) || self::$cfg['menu']['enabled'];
+        if ($menu_on) {
+            add_action('admin_menu', [__CLASS__, 'menu'], 9991);
 
-        $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
-        if ($organize && self::$cfg['menu']['order']) {
-            add_filter('custom_menu_order', '__return_true');
-            add_filter('menu_order', [__CLASS__, 'menu_order'], 999);
-        }
-        if ($organize && !empty(self::$cfg['menu']['folders'])) {
-            add_action('admin_menu', [__CLASS__, 'redirect_folder'], 9992);
+            $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
+            if ($organize && self::$cfg['menu']['order']) {
+                add_filter('custom_menu_order', '__return_true');
+                add_filter('menu_order', [__CLASS__, 'menu_order'], 999);
+            }
+            if ($organize && !empty(self::$cfg['menu']['folders'])) {
+                add_action('admin_menu', [__CLASS__, 'redirect_folder'], 9992);
+            }
         }
 
         if (self::$cfg['hide_notices']) {
