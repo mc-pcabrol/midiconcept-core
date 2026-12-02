@@ -47,9 +47,12 @@
  *     ],
  *
  *     'menu' => [
- *         'hide'   => ['edit-comments.php', 'tools.php', 'themes.php', 'plugins.php', 'options-general.php'],
- *         'rename' => ['edit.php' => 'Actualités', 'upload.php' => 'Images & fichiers'],
- *         'order'  => ['index.php', 'edit.php?post_type=bien', 'edit.php', 'edit.php?post_type=page', 'upload.php'],
+ *         'hide'     => ['edit-comments.php', 'tools.php', 'themes.php', 'plugins.php', 'options-general.php'],
+ *         'rename'   => ['edit.php' => 'Actualités', 'upload.php' => 'Images & fichiers'],
+ *         'order'    => ['index.php', 'mc-folder-contenu', 'edit.php', 'upload.php'],
+ *         'organize' => true, // ordre et sous-menus. false : on ne garde que le masquage et les noms
+ *         'folders'  => [['id' => 'contenu', 'title' => 'Contenu']],
+ *         'parent'   => ['edit.php' => 'mc-folder-contenu', 'upload.php' => 'mc-folder-contenu'],
  *     ],
  *
  *     'adminbar_remove' => ['wp-logo', 'comments', 'new-content', 'updates'],
@@ -139,9 +142,12 @@ final class MC_Client_Admin
                 'help'      => '',
             ],
             'menu' => [
-                'hide'   => [],
-                'rename' => [],
-                'order'  => [],
+                'hide'     => [],
+                'rename'   => [],
+                'order'    => [],
+                'organize' => true,
+                'parent'   => [],
+                'folders'  => [],
             ],
             'adminbar_remove' => ['wp-logo', 'comments'],
             'hide_notices'    => false,
@@ -258,9 +264,13 @@ final class MC_Client_Admin
 
         add_action('admin_menu', [__CLASS__, 'menu'], 9991);
 
-        if (self::$cfg['menu']['order']) {
+        $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
+        if ($organize && self::$cfg['menu']['order']) {
             add_filter('custom_menu_order', '__return_true');
             add_filter('menu_order', [__CLASS__, 'menu_order'], 999);
+        }
+        if ($organize && !empty(self::$cfg['menu']['folders'])) {
+            add_action('admin_menu', [__CLASS__, 'redirect_folder'], 9992);
         }
 
         if (self::$cfg['hide_notices']) {
@@ -312,6 +322,193 @@ final class MC_Client_Admin
                     $menu[$i][0] = esc_html($rename[$slug]) . $bubble;
                 }
             }
+        }
+
+        $organize = !array_key_exists('organize', self::$cfg['menu']) || self::$cfg['menu']['organize'];
+        if ($organize) {
+            self::apply_menu_groups();
+        }
+    }
+
+    /** Crée les menus de regroupement et y déplace les entrées choisies. */
+    private static function apply_menu_groups(): void
+    {
+        global $menu, $submenu;
+
+        $folders = [];
+        foreach ((array) (self::$cfg['menu']['folders'] ?? []) as $folder) {
+            if (!is_array($folder)) {
+                continue;
+            }
+            $id = sanitize_key((string) ($folder['id'] ?? ''));
+            $title = sanitize_text_field((string) ($folder['title'] ?? ''));
+            if ($id === '' || $title === '') {
+                continue;
+            }
+            $folders['mc-folder-' . $id] = $title;
+        }
+
+        foreach ($folders as $slug => $title) {
+            add_menu_page($title, $title, 'read', $slug, static function (): void {
+            }, 'dashicons-screenoptions');
+            remove_submenu_page($slug, $slug);
+        }
+
+        $parents = [];
+        foreach ((array) (self::$cfg['menu']['parent'] ?? []) as $slug => $parent) {
+            $slug = (string) $slug;
+            $parent = (string) $parent;
+            if ($slug === '' || $parent === '' || $slug === $parent || $slug === 'index.php') {
+                continue;
+            }
+            $parents[$slug] = $parent;
+        }
+        foreach (array_keys($parents) as $slug) {
+            $parent = $parents[$slug];
+            if (isset($parents[$parent])) {
+                unset($parents[$slug]);
+            }
+        }
+
+        $order = array_values(array_filter((array) (self::$cfg['menu']['order'] ?? []), 'is_string'));
+        $slugs = $order;
+        foreach (array_keys($parents) as $slug) {
+            if (!in_array($slug, $slugs, true)) {
+                $slugs[] = $slug;
+            }
+        }
+
+        $present = [];
+        foreach ((array) $menu as $item) {
+            if (!empty($item[2])) {
+                $present[(string) $item[2]] = true;
+            }
+        }
+
+        foreach ($slugs as $slug) {
+            $parent = $parents[$slug] ?? '';
+            if ($parent === '' || empty($present[$slug]) || empty($present[$parent])) {
+                continue;
+            }
+            self::nest_menu_item($slug, $parent);
+            unset($present[$slug]);
+        }
+
+        foreach (array_keys($folders) as $slug) {
+            if (empty($submenu[$slug])) {
+                remove_menu_page($slug);
+            }
+        }
+    }
+
+    private static function nest_menu_item(string $slug, string $parent): void
+    {
+        global $menu, $submenu;
+
+        $item = null;
+        foreach ((array) $menu as $row) {
+            if (($row[2] ?? '') === $slug) {
+                $item = $row;
+                break;
+            }
+        }
+        if (!$item) {
+            return;
+        }
+
+        $title = trim(wp_strip_all_tags(wp_specialchars_decode((string) $item[0])));
+        if ($title === '') {
+            $title = $slug;
+        }
+        $cap = (string) ($item[1] ?: 'read');
+        $children = $submenu[$slug] ?? [];
+
+        // Le hook d’une page d’extension dépend de son parent. On le relève avant
+        // le déplacement pour que la page s’affiche encore ensuite.
+        $hooks = [];
+        if (strpos($slug, '.php') === false) {
+            $hooks[$slug] = get_plugin_page_hookname($slug, '');
+        }
+        foreach ($children as $child) {
+            $child_slug = (string) ($child[2] ?? '');
+            if ($child_slug === '' || $child_slug === $slug || strpos($child_slug, '.php') !== false) {
+                continue;
+            }
+            $hooks[$child_slug] = get_plugin_page_hookname($child_slug, $slug);
+        }
+
+        remove_menu_page($slug);
+        if (!self::submenu_has($parent, $slug)) {
+            add_submenu_page($parent, $title, $title, $cap, $slug);
+            self::bridge_menu_hook($slug, $hooks[$slug] ?? '');
+        }
+
+        $seen = [$slug => true, $parent => true];
+        foreach ($children as $child) {
+            $child_slug = (string) ($child[2] ?? '');
+            if ($child_slug === '' || isset($seen[$child_slug]) || self::submenu_has($parent, $child_slug)) {
+                continue;
+            }
+            $seen[$child_slug] = true;
+            $child_title = trim(wp_strip_all_tags(wp_specialchars_decode((string) ($child[0] ?? ''))));
+            if ($child_title === '') {
+                $child_title = $child_slug;
+            }
+            add_submenu_page($parent, $child_title, $child_title, (string) ($child[1] ?: $cap), $child_slug);
+            self::bridge_menu_hook($child_slug, $hooks[$child_slug] ?? '');
+        }
+        unset($submenu[$slug]);
+    }
+
+    private static function submenu_has(string $parent, string $slug): bool
+    {
+        global $submenu;
+        foreach ((array) ($submenu[$parent] ?? []) as $item) {
+            if (($item[2] ?? '') === $slug) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Relie l’ancien hook de la page au nouveau parent, sans remplacer le rappel d’origine. */
+    private static function bridge_menu_hook(string $slug, string $old_hook): void
+    {
+        if ($old_hook === '' || !has_action($old_hook)) {
+            return;
+        }
+
+        global $_parent_pages;
+        $parent = $_parent_pages[$slug] ?? '';
+        $new_hook = get_plugin_page_hookname($slug, is_string($parent) ? $parent : '');
+        if ($new_hook === '' || $new_hook === $old_hook || has_action($new_hook)) {
+            return;
+        }
+
+        add_action($new_hook, static function () use ($old_hook): void {
+            do_action($old_hook);
+        });
+    }
+
+    public static function redirect_folder(): void
+    {
+        if (empty($_GET['page'])) {
+            return;
+        }
+        $page = sanitize_text_field(wp_unslash((string) $_GET['page']));
+        if (strpos($page, 'mc-folder-') !== 0) {
+            return;
+        }
+
+        global $submenu;
+        foreach ((array) ($submenu[$page] ?? []) as $item) {
+            $slug = (string) ($item[2] ?? '');
+            if ($slug === '' || $slug === $page) {
+                continue;
+            }
+            $url = strpos($slug, '.php') !== false ? $slug : 'admin.php?page=' . rawurlencode($slug);
+            wp_safe_redirect(admin_url($url));
+            exit;
         }
     }
 

@@ -73,7 +73,7 @@ final class MC_Settings
         self::$menu_snapshot = is_array($menu) ? $menu : [];
     }
 
-    /** @param array<string, mixed> $o @return array<int, array{slug: string, title: string}> */
+    /** @param array<string, mixed> $o @return array<int, array{slug: string, title: string, folder: bool}> */
     private static function ordered_menu_items(array $o): array
     {
         $rows = [];
@@ -86,7 +86,19 @@ final class MC_Settings
             if ($slug === '' || $title === '' || strpos($slug, 'separator') === 0) {
                 continue;
             }
-            $rows[$slug] = $title;
+            $rows[$slug] = ['title' => $title, 'folder' => false];
+        }
+
+        foreach ((array) ($o['menu_folders'] ?? []) as $folder) {
+            if (!is_array($folder)) {
+                continue;
+            }
+            $id    = sanitize_key((string) ($folder['id'] ?? ''));
+            $title = sanitize_text_field((string) ($folder['title'] ?? ''));
+            if ($id === '' || $title === '') {
+                continue;
+            }
+            $rows['mc-folder-' . $id] = ['title' => $title, 'folder' => true];
         }
 
         $sorted = [];
@@ -94,12 +106,20 @@ final class MC_Settings
         foreach ($order as $slug) {
             $slug = (string) $slug;
             if (isset($rows[$slug])) {
-                $sorted[] = ['slug' => $slug, 'title' => $rows[$slug]];
+                $sorted[] = [
+                    'slug'   => $slug,
+                    'title'  => $rows[$slug]['title'],
+                    'folder' => $rows[$slug]['folder'],
+                ];
                 unset($rows[$slug]);
             }
         }
-        foreach ($rows as $slug => $title) {
-            $sorted[] = ['slug' => $slug, 'title' => $title];
+        foreach ($rows as $slug => $row) {
+            $sorted[] = [
+                'slug'   => (string) $slug,
+                'title'  => $row['title'],
+                'folder' => $row['folder'],
+            ];
         }
         return $sorted;
     }
@@ -149,9 +169,12 @@ final class MC_Settings
                 'help'      => $o['help'],
             ],
             'menu' => [
-                'hide'   => $o['hide_menus'],
-                'rename' => is_array($o['menu_rename']) ? $o['menu_rename'] : [],
-                'order'  => is_array($o['menu_order']) ? $o['menu_order'] : [],
+                'hide'     => $o['hide_menus'],
+                'rename'   => is_array($o['menu_rename']) ? $o['menu_rename'] : [],
+                'order'    => !empty($o['menu_organize']) && is_array($o['menu_order']) ? $o['menu_order'] : [],
+                'organize' => !empty($o['menu_organize']),
+                'parent'   => !empty($o['menu_organize']) && is_array($o['menu_parent']) ? $o['menu_parent'] : [],
+                'folders'  => !empty($o['menu_organize']) && is_array($o['menu_folders']) ? $o['menu_folders'] : [],
             ],
             'hide_notices'  => !empty($o['hide_notices']),
             'status_badges' => !empty($o['status_badges']),
@@ -434,27 +457,66 @@ final class MC_Settings
 
                 <div class="mc-panel<?php echo $tab === 'menu' ? ' is-active' : ''; ?>" data-tab="menu">
                     <section class="mc-card">
-                        <h2>Ordre, nom et masquage</h2>
-                        <p class="mc-lead">Glissez une ligne pour la placer. Le champ renomme l’entrée. La case la masque. Masquer un menu ne bloque pas son adresse.</p>
+                        <h2>Ordre, nom et sous-menus</h2>
+                        <p class="mc-lead">Glissez une ligne pour la placer. « Dans » la range sous une autre entrée, ou dans un menu créé pour regrouper. Un seul niveau. Le champ renomme, la case masque. Masquer un menu ne bloque pas son adresse.</p>
+                        <label class="mc-choice">
+                            <input type="checkbox" name="<?php echo esc_attr($opt); ?>[menu_organize]" value="1" <?php checked(!empty($o['menu_organize'])); ?>>
+                            Organiser l’ordre et les sous-menus
+                        </label>
+                        <p class="description">Décochez pour laisser l’ordre et les regroupements à WordPress. Le masquage et les noms restent appliqués.</p>
                         <?php
                         $menu_items = self::ordered_menu_items($o);
                         $renames = is_array($o['menu_rename']) ? $o['menu_rename'] : [];
+                        $parents = is_array($o['menu_parent'] ?? null) ? $o['menu_parent'] : [];
                         if ($menu_items) :
                             ?>
                             <div id="mc-menu-sort" class="mc-menu-list">
-                                <?php foreach ($menu_items as $i => $item) : ?>
-                                    <div class="mc-menu-row">
+                                <?php foreach ($menu_items as $i => $item) :
+                                    $parent = (string) ($parents[$item['slug']] ?? '');
+                                    $row_class = 'mc-menu-row' . (!empty($item['folder']) ? ' is-folder' : '') . ($parent !== '' ? ' is-child' : '');
+                                    ?>
+                                    <div class="<?php echo esc_attr($row_class); ?>">
                                         <span class="mc-menu-handle" title="Glisser" aria-hidden="true">⋮⋮</span>
                                         <input type="hidden" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][slug]" value="<?php echo esc_attr($item['slug']); ?>">
-                                        <label class="mc-menu-hide">
-                                            <input type="checkbox" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][hide]" value="1" <?php checked(in_array($item['slug'], $o['hide_menus'], true)); ?>>
-                                            <span class="screen-reader-text">Masquer <?php echo esc_html($item['title']); ?></span>
-                                        </label>
-                                        <span class="mc-menu-native"><?php echo esc_html($item['title']); ?></span>
-                                        <input type="text" class="regular-text" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][title]" value="<?php echo esc_attr((string) ($renames[$item['slug']] ?? '')); ?>" placeholder="Nouveau nom">
+                                        <?php if (!empty($item['folder'])) : ?>
+                                            <input type="hidden" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][folder]" value="1">
+                                            <button type="button" class="button-link-delete mc-folder-remove">Retirer</button>
+                                            <span class="mc-menu-native">Regroupement</span>
+                                            <input type="text" class="regular-text" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][title]" value="<?php echo esc_attr($item['title']); ?>" placeholder="Nom du menu">
+                                            <span class="mc-menu-note">Les autres entrées se rangent dedans.</span>
+                                        <?php else : ?>
+                                            <label class="mc-menu-hide">
+                                                <input type="checkbox" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][hide]" value="1" <?php checked(in_array($item['slug'], $o['hide_menus'], true)); ?>>
+                                                <span class="screen-reader-text">Masquer <?php echo esc_html($item['title']); ?></span>
+                                            </label>
+                                            <span class="mc-menu-native"><?php echo esc_html($item['title']); ?></span>
+                                            <input type="text" class="regular-text" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][title]" value="<?php echo esc_attr((string) ($renames[$item['slug']] ?? '')); ?>" placeholder="Nouveau nom">
+                                            <select class="mc-menu-parent" name="<?php echo esc_attr($opt); ?>[menu_items][<?php echo (int) $i; ?>][parent]" aria-label="Ranger dans">
+                                                <option value="">Menu principal</option>
+                                                <?php foreach ($menu_items as $choice) :
+                                                    if ($choice['slug'] === $item['slug']) {
+                                                        continue;
+                                                    }
+                                                    $choice_label = (string) ($renames[$choice['slug']] ?? '');
+                                                    if ($choice_label === '' || !empty($choice['folder'])) {
+                                                        $choice_label = $choice['title'];
+                                                    }
+                                                    if (!empty($choice['folder'])) {
+                                                        $choice_label .= ' (regroupement)';
+                                                    }
+                                                    ?>
+                                                    <option value="<?php echo esc_attr($choice['slug']); ?>" <?php selected($parent, $choice['slug']); ?>>
+                                                        <?php echo esc_html($choice_label); ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                        <?php endif; ?>
                                     </div>
                                 <?php endforeach; ?>
                             </div>
+                            <p class="mc-folder-add-row">
+                                <button type="button" class="button" id="mc-folder-add">Ajouter un menu de regroupement</button>
+                            </p>
                         <?php else : ?>
                             <div class="mc-roles">
                                 <?php foreach (self::MENUS as $slug => $label) : ?>
@@ -737,16 +799,27 @@ jQuery(function ($) {
     var menuList = document.getElementById('mc-menu-sort');
     if (menuList) {
         var drag = null;
-        menuList.querySelectorAll('.mc-menu-row').forEach(function (row) {
+        function slugOf(row) {
+            var input = row.querySelector('input[name$="[slug]"]');
+            return input ? input.value : '';
+        }
+        function refreshIndent() {
+            menuList.querySelectorAll('.mc-menu-row').forEach(function (row) {
+                var sel = row.querySelector('select.mc-menu-parent');
+                row.classList.toggle('is-child', !!(sel && sel.value));
+            });
+        }
+        function bindRow(row) {
             var handle = row.querySelector('.mc-menu-handle');
-            if (!handle) return;
+            if (!handle || handle.getAttribute('data-bound')) return;
+            handle.setAttribute('data-bound', '1');
             handle.setAttribute('draggable', 'true');
             handle.addEventListener('dragstart', function (e) {
                 drag = row;
                 row.classList.add('is-dragging');
                 if (e.dataTransfer) {
                     e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', row.querySelector('input[type="hidden"]').value || 'menu');
+                    e.dataTransfer.setData('text/plain', slugOf(row) || 'menu');
                 }
             });
             handle.addEventListener('dragend', function () {
@@ -760,7 +833,67 @@ jQuery(function ($) {
                 var after = (e.clientY - rect.top) > rect.height / 2;
                 menuList.insertBefore(drag, after ? row.nextSibling : row);
             });
+            var sel = row.querySelector('select.mc-menu-parent');
+            if (sel) sel.addEventListener('change', refreshIndent);
+            var title = row.querySelector('input.regular-text');
+            if (title && row.classList.contains('is-folder')) {
+                title.addEventListener('input', function () {
+                    var slug = slugOf(row);
+                    var label = title.value.trim() || 'Nouveau menu';
+                    menuList.querySelectorAll('select.mc-menu-parent option').forEach(function (opt) {
+                        if (opt.value === slug) opt.textContent = label + ' (regroupement)';
+                    });
+                });
+            }
+        }
+        menuList.querySelectorAll('.mc-menu-row').forEach(bindRow);
+        refreshIndent();
+        menuList.addEventListener('click', function (e) {
+            var btn = e.target.closest('.mc-folder-remove');
+            if (!btn) return;
+            e.preventDefault();
+            var row = btn.closest('.mc-menu-row');
+            if (!row) return;
+            var slug = slugOf(row);
+            menuList.querySelectorAll('select.mc-menu-parent').forEach(function (sel) {
+                Array.prototype.forEach.call(sel.options, function (opt) {
+                    if (opt.value === slug) opt.remove();
+                });
+                if (sel.value === slug) sel.value = '';
+            });
+            row.remove();
+            refreshIndent();
         });
+        var addBtn = document.getElementById('mc-folder-add');
+        if (addBtn) {
+            addBtn.addEventListener('click', function () {
+                var sample = menuList.querySelector('input[name$="[slug]"]');
+                if (!sample) return;
+                var base = sample.name.replace(/\[menu_items\]\[\d+\]\[slug\]$/, '');
+                var i = menuList.querySelectorAll('.mc-menu-row').length;
+                var id = 'mc-folder-' + Date.now().toString(36);
+                var row = document.createElement('div');
+                row.className = 'mc-menu-row is-folder';
+                row.innerHTML =
+                    '<span class="mc-menu-handle" title="Glisser" aria-hidden="true">⋮⋮</span>' +
+                    '<input type="hidden" name="' + base + '[menu_items][' + i + '][slug]" value="' + id + '">' +
+                    '<input type="hidden" name="' + base + '[menu_items][' + i + '][folder]" value="1">' +
+                    '<button type="button" class="button-link-delete mc-folder-remove">Retirer</button>' +
+                    '<span class="mc-menu-native">Regroupement</span>' +
+                    '<input type="text" class="regular-text" name="' + base + '[menu_items][' + i + '][title]" value="" placeholder="Nom du menu">' +
+                    '<span class="mc-menu-note">Les autres entrées se rangent dedans.</span>';
+                menuList.appendChild(row);
+                bindRow(row);
+                menuList.querySelectorAll('select.mc-menu-parent').forEach(function (sel) {
+                    var opt = document.createElement('option');
+                    opt.value = id;
+                    opt.textContent = 'Nouveau menu (regroupement)';
+                    sel.appendChild(opt);
+                });
+                var input = row.querySelector('input.regular-text');
+                if (input) input.focus();
+            });
+        }
         var form = menuList.closest('form');
         if (form) {
             form.addEventListener('submit', function () {
@@ -810,17 +943,38 @@ JS
             }
         }
 
-        $menu_order  = [];
-        $menu_rename = [];
+        $menu_order   = [];
+        $menu_rename  = [];
+        $menu_folders = [];
+        $menu_parent  = [];
         if (!empty($input['menu_items']) && is_array($input['menu_items'])) {
             $hide = [];
             $seen = [];
+            $raw_parents = [];
             foreach ($input['menu_items'] as $row) {
                 if (!is_array($row)) {
                     continue;
                 }
                 $slug = self::menu_slug((string) ($row['slug'] ?? ''));
                 if ($slug === '' || isset($seen[$slug])) {
+                    continue;
+                }
+                if (strpos($slug, 'mc-folder-') === 0) {
+                    $id = sanitize_key(substr($slug, 10));
+                    if ($id === '') {
+                        continue;
+                    }
+                    $slug = 'mc-folder-' . $id;
+                    if (isset($seen[$slug])) {
+                        continue;
+                    }
+                    $seen[$slug] = true;
+                    $title = sanitize_text_field((string) ($row['title'] ?? ''));
+                    if ($title === '') {
+                        $title = 'Menu';
+                    }
+                    $menu_folders[] = ['id' => $id, 'title' => $title];
+                    $menu_order[] = $slug;
                     continue;
                 }
                 $seen[$slug] = true;
@@ -832,6 +986,17 @@ JS
                 if ($title !== '') {
                     $menu_rename[$slug] = $title;
                 }
+                $parent = self::menu_slug((string) ($row['parent'] ?? ''));
+                if ($parent !== '' && $parent !== $slug && $slug !== 'index.php') {
+                    $raw_parents[$slug] = $parent;
+                }
+            }
+            $hidden = array_fill_keys($hide, true);
+            foreach ($raw_parents as $slug => $parent) {
+                if (!in_array($parent, $menu_order, true) || isset($raw_parents[$parent]) || isset($hidden[$parent])) {
+                    continue;
+                }
+                $menu_parent[$slug] = $parent;
             }
             foreach ($extras as $slug) {
                 if (!isset($seen[$slug])) {
@@ -870,6 +1035,27 @@ JS
                     }
                 }
             }
+            if (isset($previous['menu_folders']) && is_array($previous['menu_folders'])) {
+                foreach ($previous['menu_folders'] as $folder) {
+                    if (!is_array($folder)) {
+                        continue;
+                    }
+                    $id    = sanitize_key((string) ($folder['id'] ?? ''));
+                    $title = sanitize_text_field((string) ($folder['title'] ?? ''));
+                    if ($id !== '' && $title !== '') {
+                        $menu_folders[] = ['id' => $id, 'title' => $title];
+                    }
+                }
+            }
+            if (isset($previous['menu_parent']) && is_array($previous['menu_parent'])) {
+                foreach ($previous['menu_parent'] as $slug => $parent) {
+                    $slug   = self::menu_slug((string) $slug);
+                    $parent = self::menu_slug((string) $parent);
+                    if ($slug !== '' && $parent !== '') {
+                        $menu_parent[$slug] = $parent;
+                    }
+                }
+            }
         }
 
         return [
@@ -891,6 +1077,9 @@ JS
             'hide_extra'     => implode(', ', $hide_extra),
             'menu_order'     => $menu_order,
             'menu_rename'    => $menu_rename,
+            'menu_organize'  => empty($input['menu_organize']) ? 0 : 1,
+            'menu_folders'   => $menu_folders,
+            'menu_parent'    => $menu_parent,
             'hide_notices'   => empty($input['hide_notices']) ? 0 : 1,
             'status_badges'  => empty($input['status_badges']) ? 0 : 1,
             'row_icons'      => empty($input['row_icons']) ? 0 : 1,
@@ -927,18 +1116,23 @@ JS
 .mc-col-check{flex-direction:row !important;align-items:center;align-self:end;padding-bottom:6px;}
 .mc-col-actions{margin:12px 0 10px;}
 .mc-save-note{margin-top:-4px;}
-.mc-menu-list{max-width:720px;margin:8px 0 6px;}
-.mc-menu-row{display:grid;grid-template-columns:28px 28px minmax(120px,1fr) minmax(160px,1.2fr);gap:10px;align-items:center;padding:8px 10px;margin:0 0 6px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;}
+.mc-menu-list{max-width:none;margin:14px 0 6px;}
+.mc-menu-row{display:grid;grid-template-columns:28px 72px minmax(110px,.8fr) minmax(140px,1fr) minmax(160px,.9fr);gap:10px;align-items:center;padding:8px 10px;margin:0 0 6px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;}
+.mc-menu-row.is-folder{background:#F3F4F6;}
+.mc-menu-row.is-child{margin-left:28px;}
 .mc-menu-row.is-dragging{opacity:.45;}
 .mc-menu-handle{color:#9CA3AF;font-size:16px;line-height:1;text-align:center;cursor:grab;}
 .mc-menu-hide{display:flex;align-items:center;justify-content:center;margin:0;}
 .mc-menu-native{color:#646970;font-size:13px;}
-.mc-menu-row input.regular-text{width:100%;max-width:none;}
+.mc-menu-note{color:#646970;font-size:12px;}
+.mc-menu-row input.regular-text,.mc-menu-parent{width:100%;max-width:none;font-weight:400;}
+.mc-folder-remove{justify-self:start;padding:0;border:0;background:none;cursor:pointer;}
+.mc-folder-add-row{margin:10px 0 4px;}
 @media (max-width:782px){
   .mc-col-grid{grid-template-columns:1fr;}
   .mc-card{padding-left:16px;padding-right:16px;}
-  .mc-menu-row{grid-template-columns:28px 28px 1fr;}
-  .mc-menu-row input.regular-text{grid-column:1 / -1;}
+  .mc-menu-row{grid-template-columns:28px 72px 1fr;margin-left:0;}
+  .mc-menu-row input.regular-text,.mc-menu-parent,.mc-menu-note{grid-column:1 / -1;}
 }
 </style>';
     }
@@ -1123,6 +1317,9 @@ JS
             'hide_extra'      => '',
             'menu_order'      => [],
             'menu_rename'     => [],
+            'menu_organize'   => 1,
+            'menu_folders'    => [],
+            'menu_parent'     => [],
             'hide_notices'    => 1,
             'status_badges'   => 1,
             'row_icons'       => 1,
