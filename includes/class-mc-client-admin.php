@@ -691,7 +691,10 @@ final class MC_Client_Admin
             return;
         }
         self::$notices_opened = true;
-        echo '<div id="mc-notices" class="mc-notices" hidden>';
+        // Un simple repère, jamais un <div> ouvert : certaines extensions (Site Kit)
+        // vident admin_notices / all_admin_notices sur leurs écrans, et la fermeture
+        // ne viendrait pas, ce qui cacherait toute la page.
+        echo '<span id="mc-notices-start" hidden></span>';
     }
 
     public static function notices_close(): void
@@ -700,7 +703,20 @@ final class MC_Client_Admin
             return;
         }
         self::$notices_closed = true;
-        echo '</div>';
+        echo <<<'HTML'
+<div id="mc-notices" class="mc-notices" hidden></div>
+<script>
+(function () {
+    var start = document.getElementById('mc-notices-start');
+    var box = document.getElementById('mc-notices');
+    if (!start || !box || start.parentNode !== box.parentNode) return;
+    while (start.nextSibling && start.nextSibling !== box) {
+        box.appendChild(start.nextSibling);
+    }
+    start.parentNode.removeChild(start);
+})();
+</script>
+HTML;
     }
 
     public static function notices_bar(WP_Admin_Bar $bar): void
