@@ -702,19 +702,13 @@ final class MC_Settings
 
                 <div class="mc-panel<?php echo $tab === 'colonnes' ? ' is-active' : ''; ?>" data-tab="colonnes">
                     <section class="mc-card">
-                        <h2>Colonnes ajoutées</h2>
-                        <p class="mc-lead">Une carte par colonne, sur le type de contenu choisi. Miniature, champ ACF, méta ou taxonomie. Une fonction PHP sur mesure reste possible dans un mu-plugin.</p>
-                        <div id="mc-columns">
-                            <?php foreach ($o['columns'] as $i => $col) {
-                                self::column_fields((string) $i, $col);
+                        <h2>Colonnes des listes</h2>
+                        <p class="mc-lead">Un volet par type de contenu, avec tous les champs trouvés : image mise en avant, taxonomies et champs ACF. Oui affiche le champ en colonne ; « Réglages » ajuste le titre, le format, le tri et le filtre. Une fonction PHP sur mesure reste possible dans un mu-plugin.</p>
+                        <div class="mc-acc-list">
+                            <?php foreach (self::column_types($o) as $pt => $type) {
+                                self::column_type_panel($pt, $type, $o);
                             } ?>
                         </div>
-                        <p><button type="button" class="button" id="mc-col-add">Ajouter une colonne</button></p>
-                    </section>
-                    <section class="mc-card">
-                        <h2>Colonnes à masquer</h2>
-                        <p class="mc-lead">Une ligne : <code>type | slug, slug</code>. Exemple : <code>formation | author, comments</code>.</p>
-                        <textarea class="large-text code" rows="5" name="<?php echo esc_attr($opt); ?>[columns_hide_text]"><?php echo esc_textarea(self::hide_text($o['columns_hide'])); ?></textarea>
                     </section>
                 </div>
 
@@ -722,66 +716,280 @@ final class MC_Settings
                 <p class="description mc-save-note">Tous les onglets sont enregistrés ensemble.</p>
             </form>
 
-            <template id="mc-col-tpl"><?php self::column_fields('__i__', self::blank_column()); ?></template>
+            <template id="mc-col-tpl"><?php self::column_row('__pt__', '__i__', self::meta_row(), self::meta_row()); ?></template>
         </div>
         <?php
         self::print_style();
     }
 
-    /** @param array<string, mixed> $col */
-    private static function column_fields(string $index, array $col): void
+    /**
+     * Types proposés dans l’onglet Colonnes : ceux qui ont une entrée de menu,
+     * et ceux qui portent déjà un réglage enregistré.
+     *
+     * @param array<string, mixed> $o
+     * @return array<string, WP_Post_Type>
+     */
+    private static function column_types(array $o): array
+    {
+        $configured = [];
+        foreach ((array) $o['columns'] as $col) {
+            $configured[(string) ($col['post_type'] ?? '')] = true;
+        }
+        foreach ((array) $o['columns_hide'] as $row) {
+            $configured[(string) ($row['post_type'] ?? '')] = true;
+        }
+
+        $out = [];
+        foreach (self::post_types() as $name => $type) {
+            if (!empty($type->show_in_menu) || isset($configured[$name])) {
+                $out[$name] = $type;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Champs affichables d’un type : image mise en avant, taxonomies, champs ACF.
+     *
+     * @return array<string, array<string, string>> "source:champ" => ligne
+     */
+    private static function available_fields(string $pt): array
+    {
+        $rows = [];
+
+        if (post_type_supports($pt, 'thumbnail')) {
+            $rows['thumbnail:'] = self::field_row('thumbnail', '', 'Image mise en avant', 'Miniature');
+            $rows['thumbnail:']['label'] = 'Image';
+        }
+
+        foreach (get_object_taxonomies($pt, 'objects') as $tax) {
+            if (empty($tax->show_ui)) {
+                continue;
+            }
+            $row = self::field_row('taxonomy', $tax->name, $tax->labels->name, 'Taxonomie');
+            if (!empty($tax->show_admin_column)) {
+                $row['note'] = 'Déjà affichée par WordPress';
+            }
+            $rows['taxonomy:' . $tax->name] = $row;
+        }
+
+        if (function_exists('acf_get_field_groups') && function_exists('acf_get_fields')) {
+            $layout = ['tab', 'message', 'accordion', 'group', 'repeater', 'flexible_content', 'clone'];
+            foreach ((array) acf_get_field_groups(['post_type' => $pt]) as $group) {
+                foreach ((array) (acf_get_fields($group) ?: []) as $field) {
+                    $type = (string) ($field['type'] ?? '');
+                    $name = self::field_name((string) ($field['name'] ?? ''));
+                    if ($name === '' || in_array($type, $layout, true) || isset($rows['acf:' . $name])) {
+                        continue;
+                    }
+                    $label = (string) ($field['label'] ?? '') ?: $name;
+                    $row = self::field_row('acf', $name, $label, 'ACF · ' . ($group['title'] ?? ''));
+                    [$row['format'], $row['sort']] = self::acf_defaults($type);
+                    $rows['acf:' . $name] = $row;
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    /** @return array<string, string> */
+    private static function field_row(string $source, string $field, string $title, string $kind): array
+    {
+        return [
+            'source' => $source,
+            'field'  => $field,
+            'title'  => $title,
+            'kind'   => $kind,
+            'note'   => '',
+            'label'  => $title,
+            'format' => '',
+            'sort'   => '',
+            'width'  => '',
+            'after'  => '',
+            'filter' => 0,
+        ];
+    }
+
+    /** Ligne vide d’une méta ajoutée à la main. */
+    private static function meta_row(): array
+    {
+        $row = self::field_row('meta', '', 'Nouvelle méta', 'Méta');
+        $row['label'] = '';
+        $row['new'] = 1;
+        return $row;
+    }
+
+    /** Format et tri adaptés au type de champ ACF. @return array{0: string, 1: string} */
+    private static function acf_defaults(string $type): array
+    {
+        switch ($type) {
+            case 'image':
+                return ['image', ''];
+            case 'true_false':
+                return ['bool', ''];
+            case 'date_picker':
+            case 'date_time_picker':
+                return ['date', 'date'];
+            case 'number':
+            case 'range':
+                return ['number', 'numeric'];
+            case 'text':
+            case 'email':
+            case 'url':
+            case 'select':
+            case 'radio':
+            case 'button_group':
+                return ['', 'alpha'];
+        }
+        return ['', ''];
+    }
+
+    /** Nom de champ ou de méta : lettres, chiffres, tiret et soulignement, casse conservée. */
+    private static function field_name(string $name): string
+    {
+        return (string) preg_replace('/[^A-Za-z0-9_\-]/', '', $name);
+    }
+
+    /** @param array<string, mixed> $o */
+    private static function column_type_panel(string $pt, WP_Post_Type $type, array $o): void
     {
         $opt = self::OPTION;
-        $base = $opt . '[columns][' . $index . ']';
+
+        $saved = [];
+        foreach ((array) $o['columns'] as $col) {
+            if (($col['post_type'] ?? '') === $pt) {
+                $saved[$col['source'] . ':' . ($col['source'] === 'thumbnail' ? '' : $col['field'])] = $col;
+            }
+        }
+
+        $rows = self::available_fields($pt);
+        foreach ($saved as $id => $col) {
+            if (!isset($rows[$id])) {
+                $kind = $col['source'] === 'meta' ? 'Méta' : 'Champ introuvable';
+                $rows[$id] = self::field_row($col['source'], (string) $col['field'], (string) ($col['label'] ?: $col['field']), $kind);
+            }
+        }
+
+        $hide = [];
+        foreach ((array) $o['columns_hide'] as $row) {
+            if (($row['post_type'] ?? '') === $pt) {
+                $hide = array_merge($hide, (array) $row['keys']);
+            }
+        }
+
+        $count = count($saved);
         ?>
-        <div class="mc-col">
-            <div class="mc-col-grid">
-                <label>Type de contenu
-                    <select name="<?php echo esc_attr($base); ?>[post_type]">
-                        <?php foreach (self::post_types() as $name => $type) : ?>
-                            <option value="<?php echo esc_attr($name); ?>" <?php selected($col['post_type'], $name); ?>><?php echo esc_html($type->labels->name); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-                <label>Titre de la colonne
-                    <input type="text" name="<?php echo esc_attr($base); ?>[label]" value="<?php echo esc_attr($col['label']); ?>" placeholder="Prix">
-                </label>
-                <label>Source
-                    <select name="<?php echo esc_attr($base); ?>[source]">
-                        <?php foreach (['thumbnail' => 'Miniature', 'acf' => 'Champ ACF', 'meta' => 'Méta', 'taxonomy' => 'Taxonomie'] as $value => $label) : ?>
-                            <option value="<?php echo esc_attr($value); ?>" <?php selected($col['source'], $value); ?>><?php echo esc_html($label); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-                <label>Champ, méta ou taxonomie
-                    <input type="text" name="<?php echo esc_attr($base); ?>[field]" value="<?php echo esc_attr($col['field']); ?>" placeholder="prix">
-                </label>
-                <label>Format
-                    <select name="<?php echo esc_attr($base); ?>[format]">
-                        <?php foreach (['' => 'Texte', 'price' => 'Prix', 'number' => 'Nombre', 'date' => 'Date', 'bool' => 'Oui / Non', 'image' => 'Image'] as $value => $label) : ?>
-                            <option value="<?php echo esc_attr($value); ?>" <?php selected($col['format'], $value); ?>><?php echo esc_html($label); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-                <label>Tri
-                    <select name="<?php echo esc_attr($base); ?>[sort]">
-                        <?php foreach (['' => 'Aucun', 'alpha' => 'Alphabétique', 'numeric' => 'Numérique', 'date' => 'Date'] as $value => $label) : ?>
-                            <option value="<?php echo esc_attr($value); ?>" <?php selected($col['sort'], $value); ?>><?php echo esc_html($label); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
-                <label>Largeur
-                    <input type="text" name="<?php echo esc_attr($base); ?>[width]" value="<?php echo esc_attr($col['width']); ?>" placeholder="80px">
-                </label>
-                <label>Après la colonne
-                    <input type="text" name="<?php echo esc_attr($base); ?>[after]" value="<?php echo esc_attr($col['after']); ?>" placeholder="title">
-                </label>
-                <label class="mc-col-check">
-                    <input type="checkbox" name="<?php echo esc_attr($base); ?>[filter]" value="1" <?php checked(!empty($col['filter'])); ?>>
-                    Proposer un filtre
+        <details class="mc-acc" data-pt="<?php echo esc_attr($pt); ?>">
+            <summary>
+                <span class="mc-acc-title"><?php echo esc_html($type->labels->name); ?> <code><?php echo esc_html($pt); ?></code></span>
+                <span class="mc-acc-count<?php echo $count ? ' is-on' : ''; ?>"><?php echo esc_html(self::count_label($count)); ?></span>
+            </summary>
+            <div class="mc-acc-body">
+                <div class="mc-fields">
+                    <?php if (!$rows) : ?>
+                        <p class="mc-fields-empty">Aucun champ trouvé pour ce type. Une méta peut être ajoutée à la main.</p>
+                    <?php endif; ?>
+                    <?php $i = 0;
+                    foreach ($rows as $id => $row) {
+                        self::column_row($pt, (string) $i++, $row, $saved[$id] ?? null);
+                    } ?>
+                </div>
+                <p><button type="button" class="button mc-col-add">Ajouter une méta</button></p>
+                <label class="mc-acc-hide">Colonnes WordPress à masquer
+                    <input type="text" class="regular-text code" name="<?php echo esc_attr($opt); ?>[columns_hide][<?php echo esc_attr($pt); ?>]" value="<?php echo esc_attr(implode(', ', array_unique($hide))); ?>" placeholder="author, comments">
                 </label>
             </div>
-            <p class="mc-col-actions"><button type="button" class="button-link-delete mc-col-remove">Retirer cette colonne</button></p>
+        </details>
+        <?php
+    }
+
+    private static function count_label(int $n): string
+    {
+        return $n === 0 ? 'Aucune colonne' : ($n === 1 ? '1 colonne' : $n . ' colonnes');
+    }
+
+    /**
+     * Une ligne de champ : interrupteur Oui / Non et réglages de la colonne.
+     *
+     * @param array<string, mixed> $row  Champ disponible.
+     * @param array<string, mixed>|null $col Colonne enregistrée, ou null si le champ n’est pas affiché.
+     */
+    private static function column_row(string $pt, string $index, array $row, ?array $col): void
+    {
+        $opt  = self::OPTION;
+        $base = $opt . '[columns][' . $pt . '][' . $index . ']';
+        $on   = $col !== null;
+        $v    = array_merge($row, $col ?? []);
+        $source = (string) $row['source'];
+        $is_new = !empty($row['new']);
+        $has_value = in_array($source, ['acf', 'meta'], true);
+        $label_id = 'mc-field-' . $pt . '-' . $index;
+        ?>
+        <div class="mc-field">
+            <div class="mc-field-head">
+                <div class="mc-field-name" id="<?php echo esc_attr($label_id); ?>">
+                    <strong><?php echo esc_html((string) $row['title']); ?></strong>
+                    <?php if ($row['field'] !== '') : ?><code><?php echo esc_html((string) $row['field']); ?></code><?php endif; ?>
+                    <span class="mc-field-kind"><?php echo esc_html((string) $row['kind']); ?></span>
+                    <?php if (!empty($row['note'])) : ?><span class="mc-field-note"><?php echo esc_html((string) $row['note']); ?></span><?php endif; ?>
+                </div>
+                <div class="mc-yn" role="radiogroup" aria-labelledby="<?php echo esc_attr($label_id); ?>">
+                    <label>
+                        <input type="radio" name="<?php echo esc_attr($base); ?>[on]" value="1" <?php checked($on); ?>>
+                        <span>Oui</span>
+                    </label>
+                    <label>
+                        <input type="radio" name="<?php echo esc_attr($base); ?>[on]" value="0" <?php checked(!$on); ?>>
+                        <span>Non</span>
+                    </label>
+                </div>
+            </div>
+            <input type="hidden" name="<?php echo esc_attr($base); ?>[source]" value="<?php echo esc_attr($source); ?>">
+            <?php if (!$is_new) : ?>
+                <input type="hidden" name="<?php echo esc_attr($base); ?>[field]" value="<?php echo esc_attr((string) $row['field']); ?>">
+            <?php endif; ?>
+            <details class="mc-field-opts"<?php echo $is_new ? ' open' : ''; ?>>
+                <summary>Réglages</summary>
+                <div class="mc-col-grid">
+                    <?php if ($is_new) : ?>
+                        <label>Clé de la méta
+                            <input type="text" name="<?php echo esc_attr($base); ?>[field]" value="" placeholder="prix">
+                        </label>
+                    <?php endif; ?>
+                    <label>Titre de la colonne
+                        <input type="text" name="<?php echo esc_attr($base); ?>[label]" value="<?php echo esc_attr((string) $v['label']); ?>" placeholder="Prix">
+                    </label>
+                    <?php if ($has_value) : ?>
+                        <label>Format
+                            <select name="<?php echo esc_attr($base); ?>[format]">
+                                <?php foreach (['' => 'Texte', 'price' => 'Prix', 'number' => 'Nombre', 'date' => 'Date', 'bool' => 'Oui / Non', 'image' => 'Image'] as $value => $label) : ?>
+                                    <option value="<?php echo esc_attr($value); ?>" <?php selected((string) $v['format'], $value); ?>><?php echo esc_html($label); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <label>Tri
+                            <select name="<?php echo esc_attr($base); ?>[sort]">
+                                <?php foreach (['' => 'Aucun', 'alpha' => 'Alphabétique', 'numeric' => 'Numérique', 'date' => 'Date'] as $value => $label) : ?>
+                                    <option value="<?php echo esc_attr($value); ?>" <?php selected((string) $v['sort'], $value); ?>><?php echo esc_html($label); ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                    <?php endif; ?>
+                    <label>Largeur
+                        <input type="text" name="<?php echo esc_attr($base); ?>[width]" value="<?php echo esc_attr((string) $v['width']); ?>" placeholder="80px">
+                    </label>
+                    <label>Après la colonne
+                        <input type="text" name="<?php echo esc_attr($base); ?>[after]" value="<?php echo esc_attr((string) $v['after']); ?>" placeholder="title">
+                    </label>
+                    <?php if ($source !== 'thumbnail') : ?>
+                        <label class="mc-col-check">
+                            <input type="checkbox" name="<?php echo esc_attr($base); ?>[filter]" value="1" <?php checked(!empty($v['filter'])); ?>>
+                            Proposer un filtre
+                        </label>
+                    <?php endif; ?>
+                </div>
+            </details>
         </div>
         <?php
     }
@@ -831,21 +1039,32 @@ jQuery(function ($) {
         });
     });
 
-    var list = document.getElementById('mc-columns');
     var tpl = document.getElementById('mc-col-tpl');
-    $('#mc-col-add').on('click', function () {
-        if (!list || !tpl) return;
-        list.insertAdjacentHTML('beforeend', tpl.innerHTML.replace(/__i__/g, String(Date.now())));
-    });
-    if (list) {
-        list.addEventListener('click', function (e) {
-            var btn = e.target.closest('.mc-col-remove');
-            if (!btn) return;
-            e.preventDefault();
-            var row = btn.closest('.mc-col');
-            if (row) row.remove();
-        });
+    function countColumns(acc) {
+        var badge = acc.querySelector('.mc-acc-count');
+        if (!badge) return;
+        var n = acc.querySelectorAll('.mc-field .mc-yn input[value="1"]:checked').length;
+        badge.textContent = n === 0 ? 'Aucune colonne' : (n === 1 ? '1 colonne' : n + ' colonnes');
+        badge.classList.toggle('is-on', n > 0);
     }
+    document.querySelectorAll('.mc-acc').forEach(function (acc) {
+        acc.addEventListener('change', function (e) {
+            if (e.target.closest('.mc-yn')) countColumns(acc);
+        });
+        var add = acc.querySelector('.mc-col-add');
+        if (!add || !tpl) return;
+        add.addEventListener('click', function () {
+            var pt = acc.getAttribute('data-pt') || '';
+            var html = tpl.innerHTML.replace(/__pt__/g, pt).replace(/__i__/g, 'n' + Date.now());
+            var fields = acc.querySelector('.mc-fields');
+            fields.insertAdjacentHTML('beforeend', html);
+            var empty = fields.querySelector('.mc-fields-empty');
+            if (empty) empty.remove();
+            var input = fields.lastElementChild.querySelector('input[type="text"]');
+            if (input) input.focus();
+            countColumns(acc);
+        });
+    });
 
     var menuList = document.getElementById('mc-menu-sort');
     if (menuList) {
@@ -1142,7 +1361,7 @@ JS
             'overlay'        => empty($input['overlay']) ? 0 : 1,
             'admin_css'      => self::sanitize_css((string) ($input['admin_css'] ?? '')),
             'columns'        => self::sanitize_columns($input['columns'] ?? []),
-            'columns_hide'   => self::sanitize_hide((string) ($input['columns_hide_text'] ?? '')),
+            'columns_hide'   => self::sanitize_hide($input['columns_hide'] ?? []),
         ];
     }
 
@@ -1170,12 +1389,36 @@ JS
 .mc-yn input:focus-visible + span{outline:2px solid #2F6FED;outline-offset:2px;}
 .mc-roles{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:14px;}
 .mc-roles label{display:inline-flex;align-items:center;gap:6px;}
-.mc-col{background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:16px 18px 4px;margin:0 0 14px;}
+.mc-acc-list{margin:14px 0 6px;}
+.mc-acc{margin:0 0 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;}
+.mc-acc > summary{display:flex;align-items:center;gap:12px;padding:14px 16px;font-size:14px;font-weight:600;cursor:pointer;list-style:none;}
+.mc-acc > summary::-webkit-details-marker{display:none;}
+.mc-acc > summary::before{content:"\\f345";font-family:dashicons;font-weight:400;color:#9CA3AF;transition:transform .15s;}
+.mc-acc[open] > summary::before{transform:rotate(90deg);}
+.mc-acc-title{flex:1;}
+.mc-acc-title code{margin-left:6px;font-size:11.5px;font-weight:400;color:#6B7280;background:none;padding:0;}
+.mc-acc-count{padding:2px 10px;border-radius:999px;background:#F3F4F6;color:#6B7280;font-size:12px;font-weight:500;}
+.mc-acc-count.is-on{background:#111827;color:#fff;}
+.mc-acc-body{padding:2px 16px 14px;border-top:1px solid #E5E7EB;}
+.mc-field{padding:10px 0;border-bottom:1px solid #F3F4F6;}
+.mc-field-head{display:flex;align-items:center;justify-content:space-between;gap:16px;}
+.mc-field-name{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;}
+.mc-field-name strong{font-size:13.5px;}
+.mc-field-name code{font-size:11.5px;padding:1px 5px;}
+.mc-field-kind{color:#6B7280;font-size:12px;}
+.mc-field-note{color:#B45309;font-size:12px;}
+.mc-field .mc-yn span{min-width:44px;padding:4px 10px;font-size:12px;}
+.mc-field-opts{margin-top:6px;}
+.mc-field-opts > summary{display:inline-block;color:#2271b1;font-size:12.5px;cursor:pointer;}
+.mc-field-opts .mc-col-grid{margin-top:10px;padding:14px 16px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;}
+.mc-field:has(.mc-yn input[value="0"]:checked) .mc-field-opts{display:none;}
+.mc-fields-empty{color:#646970;margin:12px 0 4px;}
+.mc-acc-hide{display:flex;flex-direction:column;gap:6px;margin-top:14px;font-size:12px;font-weight:600;color:#374151;}
+.mc-acc-hide input{font-weight:400;}
 .mc-col-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px 22px;}
 .mc-col-grid label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;color:#374151;}
 .mc-col-grid input,.mc-col-grid select{font-weight:400;font-size:14px;max-width:100%;}
 .mc-col-check{flex-direction:row !important;align-items:center;align-self:end;padding-bottom:6px;}
-.mc-col-actions{margin:12px 0 10px;}
 .mc-save-note{margin-top:-4px;}
 .mc-menu-list{max-width:none;margin:14px 0 6px;}
 .mc-menu-row{display:grid;grid-template-columns:28px 72px minmax(110px,.8fr) minmax(140px,1fr) minmax(160px,.9fr);gap:10px;align-items:center;padding:8px 10px;margin:0 0 6px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;}
@@ -1207,24 +1450,6 @@ JS
         return $types;
     }
 
-    /** @return array<string, string> */
-    private static function blank_column(): array
-    {
-        $types = array_keys(self::post_types());
-        return [
-            'post_type' => $types[0] ?? 'post',
-            'key'       => '',
-            'label'     => '',
-            'source'    => 'acf',
-            'field'     => '',
-            'format'    => '',
-            'sort'      => '',
-            'width'     => '',
-            'after'     => '',
-            'filter'    => 0,
-        ];
-    }
-
     /** @param mixed $rows */
     private static function sanitize_columns($rows): array
     {
@@ -1238,13 +1463,29 @@ JS
         $out = [];
         $used = [];
 
-        foreach ($rows as $row) {
-            if (!is_array($row)) {
+        // Formulaire : [type][n] => ligne avec interrupteur « on ». Seules les lignes sur Oui sont gardées.
+        $flat = [];
+        foreach ($rows as $post_type => $group) {
+            if (!is_array($group)) {
                 continue;
             }
+            foreach ($group as $row) {
+                if (is_array($row) && !empty($row['on'])) {
+                    $row['post_type'] = (string) $post_type;
+                    $flat[] = $row;
+                }
+            }
+        }
+
+        foreach ($flat as $row) {
             $post_type = sanitize_key((string) ($row['post_type'] ?? ''));
             $source = (string) ($row['source'] ?? '');
-            $field = sanitize_key((string) ($row['field'] ?? ''));
+            $field = $source === 'taxonomy'
+                ? sanitize_key((string) ($row['field'] ?? ''))
+                : self::field_name((string) ($row['field'] ?? ''));
+            if ($source === 'thumbnail') {
+                $field = '';
+            }
             $label = sanitize_text_field((string) ($row['label'] ?? ''));
             if (!in_array($post_type, $types, true) || !in_array($source, $sources, true)) {
                 continue;
@@ -1256,7 +1497,7 @@ JS
                 $label = 'Image';
             }
 
-            $key = $source === 'thumbnail' ? 'thumbnail' : $field;
+            $key = $source === 'thumbnail' ? 'thumbnail' : sanitize_key($field);
             if ($key === '') {
                 $key = sanitize_key($label);
             }
@@ -1289,35 +1530,26 @@ JS
         return $out;
     }
 
-    /** @param array<int, array<string, mixed>> $rows */
-    private static function hide_text(array $rows): string
+    /**
+     * Colonnes WordPress à masquer : un champ par type, slugs séparés par des virgules.
+     *
+     * @param mixed $input
+     * @return array<int, array{post_type: string, keys: string[]}>
+     */
+    private static function sanitize_hide($input): array
     {
-        $lines = [];
-        foreach ($rows as $row) {
-            if (!empty($row['post_type']) && !empty($row['keys'])) {
-                $lines[] = $row['post_type'] . ' | ' . implode(', ', $row['keys']);
-            }
+        if (!is_array($input)) {
+            return [];
         }
-        return implode("\n", $lines);
-    }
-
-    /** @return array<int, array{post_type: string, keys: string[]}> */
-    private static function sanitize_hide(string $text): array
-    {
         $types = array_keys(self::post_types());
         $out = [];
-        foreach (preg_split('/\r\n|\r|\n/', $text) ?: [] as $line) {
-            $line = trim($line);
-            if ($line === '' || strpos($line, '|') === false) {
-                continue;
-            }
-            [$post_type, $keys] = array_map('trim', explode('|', $line, 2));
-            $post_type = sanitize_key($post_type);
-            if (!in_array($post_type, $types, true)) {
+        foreach ($input as $post_type => $keys) {
+            $post_type = sanitize_key((string) $post_type);
+            if (!in_array($post_type, $types, true) || !is_string($keys)) {
                 continue;
             }
             $clean = [];
-            foreach (preg_split('/\s*,\s*/', $keys) ?: [] as $key) {
+            foreach (preg_split('/\s*,\s*/', trim($keys)) ?: [] as $key) {
                 $key = sanitize_key($key);
                 if ($key !== '') {
                     $clean[] = $key;
